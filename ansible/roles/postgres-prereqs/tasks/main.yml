@@ -1,0 +1,44 @@
+# Kernel + filesystem + package prerequisites for a production Postgres host.
+# Idempotent; tuned for an HA node that may host Patroni.
+- name: Install PostgreSQL client + helpers
+  ansible.builtin.package:
+    name:
+      - postgresql-client
+      - python3-psycopg2
+      - chrony            # accurate time is important for replication/Patroni
+    state: present
+
+- name: Apply Postgres-friendly sysctl tuning
+  ansible.posix.sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_set: true
+    state: present
+    reload: true
+  loop:
+    - { name: vm.swappiness, value: "1" }
+    - { name: vm.overcommit_memory, value: "2" }
+    - { name: vm.overcommit_ratio, value: "90" }
+    - { name: vm.nr_hugepages, value: "128" }
+    - { name: net.core.somaxconn, value: "1024" }
+
+- name: Disable transparent huge pages at runtime
+  ansible.builtin.shell: |
+    echo never > /sys/kernel/mm/transparent_hugepage/enabled
+    echo never > /sys/kernel/mm/transparent_hugepage/defrag
+  changed_when: false
+
+- name: Ensure a dedicated data mount exists
+  ansible.builtin.file:
+    path: /var/lib/postgresql
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0700"
+  ignore_errors: true   # postgres user may not exist yet on a fresh node
+
+- name: Ensure chrony is running for clock sync
+  ansible.builtin.service:
+    name: chrony
+    state: started
+    enabled: true

@@ -1,0 +1,27 @@
+# Local 3-node kind cluster used to reproduce the HA PostgreSQL platform
+# without any cloud cost. Mirrors a small production topology:
+#   - 1 control-plane
+#   - 3 workers (so the 3 Postgres pods land on different nodes via
+#     pod anti-affinity, which is what makes failover meaningful)
+#
+# Usage:
+#   kind create cluster --config kind/kind-cluster.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: pg-ha
+nodes:
+  - role: control-plane
+    kubeadmConfigPatches:
+      - |
+        kind: InitConfiguration
+        nodeRegistration:
+          kubeletExtraArgs:
+            node-labels: "ingress-ready=true"
+    extraPortMappings:
+      # Expose the Postgres primary service for local smoke tests.
+      - containerPort: 30432
+        hostPort: 5432
+        protocol: TCP
+  - role: worker
+  - role: worker
+  - role: worker

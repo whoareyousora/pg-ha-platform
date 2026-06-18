@@ -1,0 +1,83 @@
+# CI pipeline for the HA Postgres platform.
+# Stages: static validation -> terraform plan -> (manual) apply -> smoke test.
+# Mirrors how this would gate changes to production infra.
+stages:
+  - validate
+  - plan
+  - deploy
+  - test
+
+variables:
+  TF_ROOT: terraform
+
+# --- Static validation: lint manifests, scripts and Terraform --------------
+yaml-lint:
+  stage: validate
+  image: cytopia/yamllint:latest
+  script:
+    - 'yamllint -d "{extends: relaxed, rules: {line-length: {max: 160}}}" k8s/ kind/'
+
+shellcheck:
+  stage: validate
+  image: koalaman/shellcheck-alpine:stable
+  script:
+    - shellcheck scripts/*.sh
+
+kubeconform:
+  stage: validate
+  image:
+    name: ghcr.io/yannh/kubeconform:latest-alpine
+    entrypoint: [""]
+  script:
+    # Skip CRDs the schema registry doesn't know (Zalando/Prometheus operators).
+    - kubeconform -strict -ignore-missing-schemas -summary k8s/
+
+tf-validate:
+  stage: validate
+  image: hashicorp/terraform:1.5
+  script:
+    - cd "$TF_ROOT"
+    - terraform fmt -check -recursive
+    - terraform init -backend=false
+    - terraform validate
+
+# --- Plan (artifact reviewed before any apply) -----------------------------
+tf-plan:
+  stage: plan
+  image: hashicorp/terraform:1.5
+  script:
+    - cd "$TF_ROOT"
+    - terraform init -backend-config="$TF_BACKEND"
+    - terraform plan -out=plan.tfcache
+  artifacts:
+    paths: ["$TF_ROOT/plan.tfcache"]
+    expire_in: 1 day
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+
+# --- Apply infra + deploy manifests (manual gate) --------------------------
+deploy:
+  stage: deploy
+  image: hashicorp/terraform:1.5
+  script:
+    - cd "$TF_ROOT"
+    - terraform init -backend-config="$TF_BACKEND"
+    - terraform apply -auto-approve plan.tfcache
+    - cd ..
+    - kubectl apply -f k8s/cluster/postgresql.yaml
+    - kubectl apply -f k8s/monitoring/servicemonitor.yaml
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: manual
+  environment:
+    name: production
+
+# --- Post-deploy smoke test ------------------------------------------------
+smoke:
+  stage: test
+  image: bitnami/kubectl:latest
+  script:
+    - ./scripts/smoke-test.sh
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: manual

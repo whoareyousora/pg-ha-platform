@@ -1,0 +1,13 @@
+# Optional bare-VM prerequisites playbook.
+#
+# The primary deployment path is Kubernetes (operator-managed). This playbook
+# covers the *alternative* path mentioned in the README: preparing Linux VMs to
+# run a classic Patroni + etcd cluster, or simply hardening the nodes that host
+# the kubelet. It demonstrates the Ansible side of the infra-as-code story.
+#
+#   ansible-playbook -i inventory.ini ansible/playbook.yml
+- name: Prepare PostgreSQL/Patroni hosts
+  hosts: pg_nodes
+  become: true
+  roles:
+    - postgres-prereqs

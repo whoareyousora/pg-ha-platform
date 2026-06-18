@@ -1,0 +1,61 @@
+# Helm values for the Zalando postgres-operator.
+# Chart: https://github.com/zalando/postgres-operator/tree/master/charts/postgres-operator
+#
+# Install:
+#   helm repo add postgres-operator-charts https://opensource.zalando.com/postgres-operator/charts/postgres-operator
+#   helm install postgres-operator postgres-operator-charts/postgres-operator \
+#     -n postgres-operator --create-namespace -f k8s/operator/values.yaml
+#
+# The operator manages the full lifecycle of the Postgres cluster declared in
+# k8s/cluster/postgresql.yaml: it provisions Patroni-managed StatefulSets,
+# handles streaming replication, leader election and automatic failover.
+
+configGeneral:
+  # Spilo is Zalando's Postgres+Patroni image. Pin it for reproducibility.
+  docker_image: ghcr.io/zalando/spilo-16:3.2-p3
+  # Reconcile loop interval.
+  resync_period: 30m
+  repair_period: 5m
+  enable_crd_registration: true
+
+configKubernetes:
+  # Spread replicas across nodes so killing a node triggers a real failover.
+  enable_pod_antiaffinity: true
+  pod_antiaffinity_preferred_during_scheduling: false
+  # Keep one replica available during voluntary disruptions (drains/upgrades).
+  enable_pod_disruption_budget: true
+  cluster_labels: application:spilo
+  cluster_name_label: cluster-name
+
+configLoadBalancer:
+  # No cloud LB locally; we expose via NodePort/port-forward instead.
+  enable_master_load_balancer: false
+  enable_replica_load_balancer: false
+
+configPostgresPodResources:
+  default_cpu_request: 100m
+  default_cpu_limit: "1"
+  default_memory_request: 256Mi
+  default_memory_limit: 1Gi
+
+configAwsOrGcp:
+  # WAL archiving / backups go to S3-compatible storage (Yandex Object Storage).
+  # The bucket + credentials are wired through the cluster manifest env and a
+  # secret (see k8s/backup/). Left blank here so the chart stays generic.
+  wal_s3_bucket: ""
+  aws_region: ""
+
+configLogicalBackup:
+  # Scheduled logical backups (pg_dumpall) as a second line of defence on top
+  # of WAL archiving. Cron is UTC.
+  logical_backup_schedule: "30 1 * * *"
+  logical_backup_docker_image: ghcr.io/zalando/postgres-operator/logical-backup:v1.12.2
+
+# Operator's own resource footprint.
+resources:
+  requests:
+    cpu: 100m
+    memory: 250Mi
+  limits:
+    cpu: 500m
+    memory: 500Mi

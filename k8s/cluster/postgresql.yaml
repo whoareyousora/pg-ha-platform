@@ -1,0 +1,148 @@
+# PostgreSQL HA cluster, declared as a single Zalando `postgresql` CR.
+# The operator turns this into a Patroni-managed StatefulSet with:
+#   - 3 instances (1 primary + 2 streaming replicas)
+#   - automatic failover / leader election (Patroni + Kubernetes endpoints)
+#   - a built-in PgBouncer connection pooler
+#   - TLS, pgaudit and least-privilege roles for SOC 2 / HIPAA / GDPR posture
+#
+# Apply:  kubectl apply -f k8s/cluster/postgresql.yaml
+# Watch:  kubectl get postgresql,pods,svc -n pg -l cluster-name=acid-bank-ha
+apiVersion: acid.zalan.do/v1
+kind: postgresql
+metadata:
+  name: acid-bank-ha
+  namespace: pg
+spec:
+  teamId: "acid"
+  postgresql:
+    version: "16"
+    parameters:
+      # --- Performance / tuning (documented in docs/architecture.md) ---
+      max_connections: "200"
+      shared_buffers: "256MB"
+      effective_cache_size: "768MB"
+      work_mem: "8MB"
+      maintenance_work_mem: "64MB"
+      random_page_cost: "1.1"          # SSD-class storage
+      wal_compression: "on"
+      checkpoint_completion_target: "0.9"
+      # --- Observability of query performance (feeds pg-index-advisor) ---
+      shared_preload_libraries: "bg_mon,pg_stat_statements,pgextwlist,pg_auth_mon,set_user,timescaledb,pg_cron,pg_stat_kcache,pgaudit"
+      pg_stat_statements.track: "all"
+      # --- Audit logging for compliance ---
+      pgaudit.log: "ddl,role,write"
+      log_connections: "on"
+      log_disconnections: "on"
+
+  # 1 primary + 2 replicas. With pod anti-affinity (operator config) each lands
+  # on a different node, so a node failure is a genuine failover test.
+  numberOfInstances: 3
+
+  volume:
+    size: 5Gi
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+  # --- Least-privilege application roles (no superuser for the app) ---
+  # NOLOGIN group roles + member login roles, granted by the operator.
+  users:
+    bank_owner:                  # owns the schema, DDL only via migrations
+      - createdb
+    bank_app: []                 # runtime role used by the application
+    bank_readonly: []            # BI / analytics, read-only
+  databases:
+    bank: bank_owner
+  preparedDatabases:
+    bank:
+      defaultUsers: true
+      extensions:
+        pg_stat_statements: public
+        pgaudit: public
+
+  # --- Built-in PgBouncer connection pooler (transaction pooling) ---
+  enableConnectionPooler: true            # pooler in front of the primary
+  enableReplicaConnectionPooler: true     # pooler in front of replicas (reads)
+  connectionPooler:
+    numberOfInstances: 2
+    mode: transaction
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+
+  # --- TLS: encrypt client/replication traffic (cert provisioned in docs/security.md) ---
+  tls:
+    secretName: "acid-bank-ha-tls"
+    caFile: "ca.crt"
+
+  # --- Continuous archiving / PITR to S3-compatible storage (Yandex Object Storage) ---
+  # WAL-G settings are injected as pod env from the backup secret; see
+  # k8s/backup/ for the bucket, retention and restore runbook.
+  env:
+    - name: USE_WALG_BACKUP
+      value: "true"
+    - name: USE_WALG_RESTORE
+      value: "true"
+    - name: BACKUP_SCHEDULE
+      value: "00 02 * * *"            # nightly base backup (UTC)
+    - name: BACKUP_NUM_TO_RETAIN
+      value: "7"
+    - name: AWS_S3_FORCE_PATH_STYLE
+      value: "true"
+    - name: WALG_S3_PREFIX
+      valueFrom:
+        secretKeyRef:
+          name: pg-backup-s3
+          key: walg-s3-prefix
+    - name: AWS_ENDPOINT
+      valueFrom:
+        secretKeyRef:
+          name: pg-backup-s3
+          key: aws-endpoint
+    - name: AWS_ACCESS_KEY_ID
+      valueFrom:
+        secretKeyRef:
+          name: pg-backup-s3
+          key: aws-access-key-id
+    - name: AWS_SECRET_ACCESS_KEY
+      valueFrom:
+        secretKeyRef:
+          name: pg-backup-s3
+          key: aws-secret-access-key
+
+  # --- Sidecar: postgres_exporter for Prometheus metrics ---
+  sidecars:
+    - name: postgres-exporter
+      image: quay.io/prometheuscommunity/postgres-exporter:v0.15.0
+      ports:
+        - name: exporter
+          containerPort: 9187
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+      env:
+        - name: DATA_SOURCE_URI
+          value: "localhost:5432/postgres?sslmode=disable"
+        - name: DATA_SOURCE_USER
+          valueFrom:
+            secretKeyRef:
+              name: postgres.acid-bank-ha.credentials.postgresql.acid.zalan.do
+              key: username
+        - name: DATA_SOURCE_PASS
+          valueFrom:
+            secretKeyRef:
+              name: postgres.acid-bank-ha.credentials.postgresql.acid.zalan.do
+              key: password

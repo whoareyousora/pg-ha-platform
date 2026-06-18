@@ -1,0 +1,25 @@
+# Secrets — never commit real credentials
+k8s/backup/s3-secret.yaml
+*.tfvars
+backend.hcl
+*.key
+*.crt
+*.pem
+
+# Terraform
+terraform/.terraform/
+terraform/.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+plan.tfcache
+crash.log
+
+# Ansible
+ansible/inventory.ini
+*.retry
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
